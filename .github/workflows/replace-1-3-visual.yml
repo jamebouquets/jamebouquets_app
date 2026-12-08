@@ -1,0 +1,139 @@
+name: Replace v1.3 with signed visual refresh
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/replace-1-3-visual.yml']
+permissions:
+  contents: read
+concurrency:
+  group: replace-v1-3-visual
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jamebouquets/jame_bouquets
+          ref: ee53dd93ca9b8fb9e4d3cd79ba276565c5cc4727
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - name: Build verified non-debug APK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          mkdir -p /tmp/jb-policy
+          javac -d /tmp/jb-policy android/app/src/main/java/com/jamebouquets/app/UpdatePolicy.java android/tests/UpdatePolicyTest.java
+          java -cp /tmp/jb-policy com.jamebouquets.app.UpdatePolicyTest
+          cd android
+          gradle --no-daemon :app:assembleRelease :app:lintRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-visual-1-3
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Create one-time public recovery recipient
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          SEC="$RUNNER_TEMP/jb-release"
+          mkdir -p "$SEC"
+          openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 1 -keyout "$SEC/one-time-private.pem" -out recipient.pem -subj "/CN=JB run $GITHUB_RUN_ID" 2>/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: one-time-signing-recipient
+          path: recipient.pem
+          retention-days: 1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - run: sdkmanager "build-tools;35.0.0"
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-visual-1-3
+      - name: Receive encrypted original signing material and verify certificate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          SEC="$RUNNER_TEMP/jb-release"
+          trap 'rm -rf "$SEC"' EXIT
+          # Only the encrypted envelope is sent via a Git blob. The recipient
+          # private key stays in this ephemeral runner and is never uploaded.
+          BLOB=""
+          for i in $(seq 1 120); do
+            BLOB="$(gh api "repos/$GITHUB_REPOSITORY/contents/release-handoff/$GITHUB_RUN_ID.txt?ref=main" --jq .content 2>/dev/null | base64 -d || true)"
+            if [[ "$BLOB" =~ ^[a-f0-9]{40}$ ]]; then break; fi
+            sleep 5
+          done
+          [[ "$BLOB" =~ ^[a-f0-9]{40}$ ]] || { echo 'Encrypted signing handoff not received'; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$BLOB" --jq .content | base64 -d > "$SEC/handoff.cms"
+          test "$(stat -c %s "$SEC/handoff.cms")" -lt 32768
+          openssl cms -decrypt -binary -inform DER -in "$SEC/handoff.cms" -recip recipient.pem -inkey "$SEC/one-time-private.pem" -out "$SEC/handoff.tar"
+          tar -tf "$SEC/handoff.tar" | sort > "$SEC/list"
+          printf 'jamebouquets.p12\npassword.txt\n' | cmp - "$SEC/list"
+          tar -xf "$SEC/handoff.tar" -C "$SEC" --no-same-owner --no-same-permissions
+          export STORE_PASS="$(cat "$SEC/password.txt")"
+          keytool -exportcert -alias jamebouquets -keystore "$SEC/jamebouquets.p12" -storepass:env STORE_PASS | sha256sum | grep -q '^203b059efe483bcc0d7e38b815741f94df610fab72f98e53f3aa1cf9e928fa17 '
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          "$TOOLS/zipalign" -f 4 app-release-unsigned.apk aligned.apk
+          "$TOOLS/apksigner" sign --ks "$SEC/jamebouquets.p12" --ks-key-alias jamebouquets --ks-pass env:STORE_PASS --key-pass env:STORE_PASS --out JameBouquets.apk aligned.apk
+          unset STORE_PASS
+          "$TOOLS/apksigner" verify --verbose --print-certs JameBouquets.apk > certs.txt
+          grep -q 'certificate SHA-256 digest: 203b059efe483bcc0d7e38b815741f94df610fab72f98e53f3aa1cf9e928fa17' certs.txt
+          "$TOOLS/aapt" dump badging JameBouquets.apk > package.txt
+          python3 - <<'PY'
+          import re
+          s=open('package.txt').read()
+          assert re.search(r"package: name='com\.jamebouquets\.app' versionCode='5' versionName='1\.3'",s), 'Wrong package/version'
+          assert 'application-debuggable' not in s, 'Debug APK'
+          PY
+          sha256sum JameBouquets.apk > JameBouquets.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-visual-1-3
+          path: |
+            JameBouquets.apk
+            JameBouquets.apk.sha256
+          if-no-files-found: error
+  publish:
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-visual-1-3
+      - name: Verify and replace existing release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c JameBouquets.apk.sha256
+          prior="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v1.3" --jq '.assets[] | select(.name=="JameBouquets.apk") | .digest')"
+          [[ "$prior" == "sha256:49c19babdb35c4ed8b063797b912a612e08df1e4221b2ab6eaaa966b9134c54c" ]] || { echo 'Existing release changed; refusing replacement'; exit 1; }
+          gh release upload v1.3 JameBouquets.apk JameBouquets.apk.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit v1.3 --repo "$GITHUB_REPOSITORY" --notes "Version 1.3 visual refresh (internal versionCode 5). Features the reference burgundy welcome screen, Day Light / Dark Night toggle and separate profile actions. Signed with the same key as the previously published 1.3. Existing 1.2 installs may require a fresh installation."
