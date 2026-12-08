@@ -107,8 +107,8 @@ jobs:
           grep 'certificate SHA-256 digest:' new-certs.txt | sort > new-digests.txt
           test -s prior-digests.txt
           cmp prior-digests.txt new-digests.txt
-          "$TOOLS/aapt" dump badging JameBouquets.apk | head -1 > new-package.txt
-          "$TOOLS/aapt" dump badging prior.apk | head -1 > old-package.txt
+          "$TOOLS/aapt" dump badging JameBouquets.apk > new-package.txt
+          "$TOOLS/aapt" dump badging prior.apk > old-package.txt
           python3 - <<'PY'
           import re, os
           def info(path):
