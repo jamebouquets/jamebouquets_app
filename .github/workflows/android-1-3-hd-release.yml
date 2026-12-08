@@ -1,4 +1,4 @@
-name: Publish verified Android 1.3 HD fix
+name: Publish verified Android 1.3.1 logo fix
 on:
   push:
     branches: [main]
@@ -8,8 +8,8 @@ concurrency:
   group: android-1-3-hd-release
   cancel-in-progress: false
 env:
-  SOURCE_SHA: fbe53774d5ad3b3157cb11683a7e418a023d5fe1
-  VERSION: '1.3'
+  SOURCE_SHA: 568ef8441638e207346a3cc7c338bd5cf6e07b99
+  VERSION: '1.3.1'
 permissions:
   contents: read
 jobs:
@@ -98,7 +98,7 @@ jobs:
           unset KEYSTORE_B64
           TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output prior.apk 'https://github.com/jamebouquets/jamebouquets_app/releases/download/v1.3/JameBouquets.apk'
-          echo 'a64e936f2125854de45c3be93150e5a922b138e75e4bce927166515108382d0e  prior.apk' | sha256sum -c -
+          echo '84b075a93fffc30d9c58231065f2797c8abf9bf6ca4fe935d2f98c77a72475eb  prior.apk' | sha256sum -c -
           "$TOOLS/apksigner" verify --print-certs prior.apk > prior-certs.txt
           "$TOOLS/zipalign" -f 4 app-release-unsigned.apk aligned.apk
           "$TOOLS/apksigner" sign --ks "$KEY_FILE" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out JameBouquets.apk aligned.apk
@@ -119,7 +119,7 @@ jobs:
               return m.group(1), int(m.group(2)), m.group(3)
           old, new = info("old-package.txt"), info("new-package.txt")
           assert old[0] == new[0] == "com.jamebouquets.app", "Package mismatch"
-          assert new[1] == 6 and new[1] > old[1], "Expected versionCode 6"
+          assert new[1] == 7 and old[1] == 6, "Expected versionCode 7 after 6"
           assert new[2] == os.environ["VERSION"], "versionName does not match requested tag"
           print("APK identity and version verified")
           PY
@@ -142,13 +142,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: signed-JameBouquets
-      - name: Verify and replace the previous APK
+      - name: Verify and publish the optional patch APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha256sum -c JameBouquets.apk.sha256
           prior="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v1.3" --jq '.assets[] | select(.name=="JameBouquets.apk") | .digest')"
-          [[ "$prior" == "sha256:a64e936f2125854de45c3be93150e5a922b138e75e4bce927166515108382d0e" ]] || { echo "Published APK changed; refusing replacement"; exit 1; }
-          gh release upload v1.3 JameBouquets.apk JameBouquets.apk.sha256 --repo "$GITHUB_REPOSITORY" --clobber
-          gh release edit v1.3 --repo "$GITHUB_REPOSITORY" --notes "Version 1.3 (internal versionCode 6). Fixes the launcher icon, bundles the original HD welcome portrait, and adapts featured products to Day Light and Dark Night. Same signing certificate as prior 1.3."
+          [[ "$prior" == "sha256:84b075a93fffc30d9c58231065f2797c8abf9bf6ca4fe935d2f98c77a72475eb" ]] || { echo "Published APK changed; refusing replacement"; exit 1; }
+          if gh release view v1.3.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Version 1.3.1 already exists; refusing overwrite"
+            exit 1
+          fi
+          gh release create v1.3.1 JameBouquets.apk JameBouquets.apk.sha256 --repo "$GITHUB_REPOSITORY" --target main --title "Jame Bouquets 1.3.1" --notes "Optional visual update: smaller circular burgundy welcome logo. Existing Google sign-in and all other screen elements unchanged. Same signing certificate as version 1.3." --latest
