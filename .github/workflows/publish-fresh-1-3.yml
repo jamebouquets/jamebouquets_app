@@ -1,0 +1,142 @@
+name: Publish 1.3 fresh-install release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-fresh-1-3.yml']
+permissions:
+  contents: read
+concurrency:
+  group: fresh-1-3
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jamebouquets/jame_bouquets
+          ref: f7a57badb69305a931a1a19235bd4c935512b9bc
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - name: Compile and lint release
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          mkdir -p /tmp/jb-version-test
+          javac -d /tmp/jb-version-test android/app/src/main/java/com/jamebouquets/app/UpdatePolicy.java android/tests/UpdatePolicyTest.java
+          java -cp /tmp/jb-version-test com.jamebouquets.app.UpdatePolicyTest
+          cd android
+          gradle --no-daemon :app:assembleRelease :app:lintRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-1-3
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - run: sdkmanager "build-tools;35.0.0"
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-1-3
+      - name: Create new release signing key and encrypted recovery backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          SEC="$(mktemp -d)"
+          trap 'rm -rf "$SEC"' EXIT
+          export STORE_PASS="$(openssl rand -hex 32)"
+          keytool -genkeypair -alias jamebouquets -keystore "$SEC/jamebouquets.p12" -storetype PKCS12 -storepass:env STORE_PASS -keypass:env STORE_PASS -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Jame Bouquets Android"
+          printf '%s\n' "$STORE_PASS" > "$SEC/password.txt"
+          cat > "$SEC/recovery-public.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEPzCCAqegAwIBAgIUNpdd6XcaumOaCc3yt+DLdwk+GYMwDQYJKoZIhvcNAQEL
+          BQAwLzEtMCsGA1UEAwwkSmFtZSBCb3VxdWV0cyBBbmRyb2lkIHNpZ25pbmcgYmFj
+          a3VwMB4XDTI2MTIwODE3MzIxMloXDTM2MTIwNTE3MzIxMlowLzEtMCsGA1UEAwwk
+          SmFtZSBCb3VxdWV0cyBBbmRyb2lkIHNpZ25pbmcgYmFja3VwMIIBojANBgkqhkiG
+          9w0BAQEFAAOCAY8AMIIBigKCAYEAnkR3lAU8gEiEMBmIYvtV9S87IFSmUldIsQY2
+          yMoRZd2QNRUV7jwTSH+z3Zxllmt2A2yg98FqNTTvtoxJF0J2F+tfaesZ6svhOcL8
+          /YoYyaa5MWDzdvtKQNscpmbsWM6OaAM8pGk+qaC/weUlwy/SLfcpsxXFIASwrrop
+          8sr9ajrQiIC1D69m3f/TGqR44F+GVHjVyF+jLmTwkNbaoW9MIdsSNDjc9UVfrbVg
+          LekkqBwPwwpfxaGawweWZF3Ea0gSzESgH7dHcnOIXSXvZK3iHTJtS0hHQHYNee0E
+          SqbG2ZCG9cfhoqJ62JHN5wTxRwjA3+TMjMH5/8/WaHURJkr4H41DD/w66reBfJsM
+          riWGE05D8yOhWnjCf5snv7X3pUrTbsClNQYLxcqAl3ENEihskiZ2JIVbcecPYRo9
+          qeT+j5okvDY/RUAdnO3ndQaQdyx+QSjmBH85aX+d9lw845oypqfy1zTs/xXVzsu2
+          36ONqkUiZ9A7xP00x9KQlFSUPhLfAgMBAAGjUzBRMB0GA1UdDgQWBBSGXsVsqyYh
+          DyuMNoPGKd6LPaPFJDAfBgNVHSMEGDAWgBSGXsVsqyYhDyuMNoPGKd6LPaPFJDAP
+          BgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQB5UTPZdNGQEE19zHsK
+          aIk7ohZFtIercQYkLyfZQNi89GSERAJPNSOG+Vm7YGIJyDn2rasSX6irV+9F1lTv
+          2PyHz8Y9JtBgb+qvj/O36HhtrpXFxszKUocHUjO/HdMpJ7qRFjkHaEjH+bsy824q
+          6nQx7W9/qf8oJy9LjltxImGhGaOk/psWam8/5LmQupjNMZgEKkDb84ZuzWgXvTY8
+          D5IAKqj5Oydq0oizjO/Z/TrDg8XjrZVZD3yXaP2KGLXSI1EoDAJZjiS4sNSavAgp
+          7iOQ+xp3rry8HMlBDz2jFrJjvmzzQLjb8TGmX+rdLuJNrnfbYGXqoXIg5LfFKSna
+          tm4VbIpTdbLdoItL+sv7eLE2AAQDwwi12CWJSdM1Bd+802kWnw5UiVp02xwDjE9A
+          cUuY+f9BSlmAi19HIv6AqlwwXJwNV1mk3KqZNWCk+oubypIY+eEpnawbJCk8NoGb
+          4zw0PIbXeesZkBLxoAWYzfvwKZsU5fkohh0Q6zChmziMzX0=
+          -----END CERTIFICATE-----
+          CERT
+          tar -C "$SEC" -cf "$SEC/signing-backup.tar" jamebouquets.p12 password.txt
+          openssl cms -encrypt -binary -aes256 -in "$SEC/signing-backup.tar" -outform DER -out signing-backup-1.3.cms "$SEC/recovery-public.pem"
+          test -s signing-backup-1.3.cms
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          "$TOOLS/zipalign" -f 4 app-release-unsigned.apk aligned.apk
+          "$TOOLS/apksigner" sign --ks "$SEC/jamebouquets.p12" --ks-key-alias jamebouquets --ks-pass env:STORE_PASS --key-pass env:STORE_PASS --out JameBouquets.apk aligned.apk
+          "$TOOLS/apksigner" verify --verbose --print-certs JameBouquets.apk
+          "$TOOLS/aapt" dump badging JameBouquets.apk > package.txt
+          python3 - <<'PY'
+          import re
+          s=open('package.txt').read()
+          assert re.search(r"package: name='com\.jamebouquets\.app' versionCode='4' versionName='1\.3'",s), 'Unexpected APK identity'
+          assert 'application-debuggable' not in s, 'Debug APK cannot be released'
+          PY
+          sha256sum JameBouquets.apk > JameBouquets.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signing-backup-encrypted-1-3
+          path: signing-backup-1.3.cms
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-JameBouquets-1-3
+          path: |
+            JameBouquets.apk
+            JameBouquets.apk.sha256
+          if-no-files-found: error
+  publish:
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-JameBouquets-1-3
+      - name: Publish signed stable APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c JameBouquets.apk.sha256
+          if gh release view v1.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v1.3 already exists; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create v1.3 JameBouquets.apk JameBouquets.apk.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Jame Bouquets 1.3" --notes "Version 1.3 for fresh installations. Includes gallery picker, welcome screen, appearance settings and in-app update checking. This release uses a new signing key; older installations may not update in place." --latest
