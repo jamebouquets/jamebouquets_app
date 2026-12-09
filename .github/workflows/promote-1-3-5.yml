@@ -1,0 +1,23 @@
+name: Publish Android 1.3.5 as latest stable
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/promote-1-3-5.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify existing signed release and promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v1.3.5
+          actual="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name=="JameBouquets.apk" and .state=="uploaded") | .digest')"
+          [[ "$actual" == "sha256:00c7541c58627ada659ac0869baff38cb102608a0bf2f0f0afb3a81ff14d10ae" ]]
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest --title "Jame Bouquets 1.3.5" --notes "Public update: native Google account selection fallback and clearer errors, restored Google logo, disabled WebView zoom, and original signing certificate preserved. Google authentication still requires real-device verification."
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' | grep -Fx "$tag"
